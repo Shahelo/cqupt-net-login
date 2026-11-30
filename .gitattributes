@@ -1,0 +1,10 @@
+# 默认按文本处理，换行符统一成 LF
+* text=auto eol=lf
+
+# .bat 是 GBK + CRLF 编码的，必须原样保存，不能被当成文本转换
+# （cmd 不认 UTF-8 批处理，转换后会乱码）
+*.bat binary
+
+# 图片按二进制存，不做任何转换
+*.png binary
+*.ico binary

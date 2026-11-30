@@ -1,0 +1,24 @@
+# ---- 打包产物：走 GitHub Release，不进仓库 ----
+dist/
+*.zip
+*.7z
+
+# ---- 打包工具链（12 MB，谁要打包谁自己下）----
+build-deps/
+.build/
+*.spec
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.pyo
+
+# ---- 测试运行时的临时目录 ----
+.selftest-home/
+.watchtest-home/
+
+# ---- 本地运行数据：本不该出现在这里，纯保险 ----
+config.json
+login.log
+log-error.txt
+debug/
