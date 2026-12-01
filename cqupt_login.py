@@ -1304,6 +1304,16 @@ def get_autostart() -> bool:
 # =========================================================================
 
 APP_CREDIT = "本软件由重邮山狐无偿提供"
+
+# 右栏的校内快捷入口。都是"打开浏览器"级别，不做自动登录（原因见 _open_url）。
+SHORTCUTS = (
+    ("学在重邮", "http://lms.tc.cqupt.edu.cn/user/index"),
+    ("教务在线（旧版）", "https://jwzx.cqupt.edu.cn/indexold.php"),
+    ("个人界面", "https://jwzx.cqupt.edu.cn/user.php"),
+    ("考试安排", "https://jwzx.cqupt.edu.cn/student/ksap.php"),
+    ("新教务（jw）", "https://jw.cqupt.edu.cn/"),
+)
+
 _MASCOT_REFS = []          # Tk 的 PhotoImage 必须留引用，否则会被 GC 掉变成空白
 
 
@@ -1409,16 +1419,20 @@ def run_gui(smoke_test: bool = False) -> int:
 
     # 窗口尺寸跟着屏幕走，别在小屏/高缩放下顶出屏幕外
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    win_w = min(S(580), int(sw * 0.92))
-    win_h = min(S(560), int(sh * 0.85))
+    win_w = min(S(860), int(sw * 0.92))
+    win_h = min(S(600), int(sh * 0.85))
     # 显式居中：不指定位置时 Tk 会按级联偏移摆放，高缩放下窗口会跑出屏幕
     pos_x = max(0, (sw - win_w) // 2)
     pos_y = max(0, (sh - win_h) // 3)
     root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
-    root.minsize(min(S(520), win_w), min(S(380), win_h))
+    root.minsize(min(S(700), win_w), min(S(380), win_h))
+
+    # 右栏：快捷入口。先建好容器，等 append 回调就绪后再往里放按钮。
+    sides = ttk.Frame(root)
+    sides.pack(side="right", fill="y", padx=(0, S(14)), pady=S(14))
 
     outer = ttk.Frame(root, padding=S(14))
-    outer.pack(fill="both", expand=True)
+    outer.pack(side="left", fill="both", expand=True)
 
     # 标题栏：左边标题+副标题，右边吉祥物。
     # 图片塞进这一行，就不额外占一行（否则会撑出一条空白带，把下面隔开）。
@@ -1559,6 +1573,30 @@ def run_gui(smoke_test: bool = False) -> int:
                or DEFAULT_PORTAL_URL)
         append(f"用浏览器打开：{url}")
         webbrowser.open(url)
+
+    def _open_url(label: str, url: str):
+        """用默认浏览器打开校内系统。
+
+        这里刻意只做"打开"，不做自动登录：统一身份认证（ids.cqupt.edu.cn）
+        的密码是前端加密后提交的，而且带验证码，硬做代理登录又脆又容易失败。
+        浏览器自己会记住账号密码，点一下就填好了。
+        """
+        import webbrowser
+        append(f"打开 {label}：{url}")
+        if not webbrowser.open(url):
+            append("  （没能调起浏览器，可以手动复制地址）")
+
+    # ---- 右栏：校内快捷入口 ----
+    quick = ttk.LabelFrame(sides, text=" 校内入口 ", padding=S(10))
+    quick.pack(fill="x")
+    for label, url in SHORTCUTS:
+        ttk.Button(quick, text=label,
+                   command=lambda l=label, u=url: _open_url(l, u)
+                   ).pack(fill="x", pady=(0, S(6)))
+
+    ttk.Label(sides, text="首次打开需在浏览器里\n登录统一身份认证，\n之后浏览器会记住密码。",
+              foreground="#888", font=(family, 8), justify="left"
+              ).pack(fill="x", pady=(S(8), 0))
 
     def collect() -> dict:
         c = dict(cfg)
