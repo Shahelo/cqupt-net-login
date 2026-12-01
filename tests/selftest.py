@@ -138,6 +138,7 @@ def main():
     test_wifi_parse()
     test_wifi_decisions()
     test_password_no_noise()
+    test_aes_and_sso()
 
     print("\n" + "=" * 56)
     if failures:
@@ -280,6 +281,50 @@ def test_password_no_noise():
         cqupt_login.set_password(cfg, "same-pass")
         check("重新加密会得到不同密文（所以必须靠比较来跳过）",
               cfg["password_enc"] != first)
+
+
+def test_aes_and_sso():
+    """AES 用标准向量验，SSO 只验离线可验的部分（不发真实登录请求）。"""
+    print("\n⑫ AES 加密与统一认证参数（离线）")
+    import base64 as _b64
+
+    # FIPS-197 C.1 单块
+    key = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    pt = bytes.fromhex("00112233445566778899aabbccddeeff")
+    ct = cqupt_login._encrypt_block(pt, cqupt_login._expand_key(key)).hex()
+    check("AES-128 单块对 FIPS-197 向量",
+          ct == "69c4e0d86a7b0430d8cdb78070b4c55a", ct)
+
+    # NIST SP800-38A F.2.1 CBC
+    k2 = bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c")
+    iv = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    p2 = bytes.fromhex("6bc1bee22e409f96e93d7e117393172a")
+    c2 = cqupt_login.aes_encrypt(p2, k2, iv).hex()[:32]
+    check("AES-CBC 对 NIST 向量", c2 == "7649abac8119b246cee98e9b12e9197d", c2)
+
+    salt = "mnmAYWrbQhT6bxbB"
+    e1 = cqupt_login.encrypt_sso_password("123456", salt)
+    e2 = cqupt_login.encrypt_sso_password("123456", salt)
+    raw = _b64.b64decode(e1)
+    check("密文是 16 字节对齐的 base64", len(raw) % 16 == 0, str(len(raw)))
+    check("两次密文不同（前缀和 IV 随机）", e1 != e2)
+    check("明文长度 = 64 前缀 + 密码", len(raw) >= 64 + 6, str(len(raw)))
+
+    html = ('<input type="hidden" id="pwdEncryptSalt" value="abc123" />'
+            '<input type="hidden" name="execution" value="e1s1" />')
+    check("从页面取到 salt", cqupt_login._html_value(html, "pwdEncryptSalt") == "abc123")
+    check("从页面取到 execution", cqupt_login._html_value(html, "execution") == "e1s1")
+    check("取不到时返回空串", cqupt_login._html_value(html, "no-such") == "")
+
+    u = cqupt_login.login_url_for("http://a/b.php")
+    check("service 被 URL 编码", "service=http%3A%2F%2Fa%2Fb.php" in u, u[:60])
+
+    err = cqupt_login._cas_error(
+        '<span id="showErrorTip" class="form-error"><span>该账号非常用账号或用户名密码有误</span></span>')
+    check("能抠出认证错误提示", "用户名密码有误" in err, err)
+
+    need = [n for n, _u, need_login in cqupt_login.SHORTCUTS if need_login]
+    check("三个教务相关入口标记了需要登录", len(need) == 3, str(need))
 
 
 if __name__ == "__main__":

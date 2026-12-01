@@ -1305,14 +1305,23 @@ def get_autostart() -> bool:
 
 APP_CREDIT = "本软件由重邮山狐无偿提供"
 
-# 右栏的校内快捷入口。都是"打开浏览器"级别，不做自动登录（原因见 _open_url）。
+# 右栏的校内快捷入口：(按钮名, 目标地址, 是否需要先登录统一身份认证)
 SHORTCUTS = (
-    ("学在重邮", "http://lms.tc.cqupt.edu.cn/user/index"),
-    ("教务在线（旧版）", "https://jwzx.cqupt.edu.cn/indexold.php"),
-    ("个人界面", "https://jwzx.cqupt.edu.cn/user.php"),
-    ("考试安排", "https://jwzx.cqupt.edu.cn/student/ksap.php"),
-    ("新教务（jw）", "https://jw.cqupt.edu.cn/"),
+    ("学在重邮", "http://lms.tc.cqupt.edu.cn/user/index", False),
+    ("教务在线（旧版）", "https://jwzx.cqupt.edu.cn/indexold.php", True),
+    ("个人界面", "https://jwzx.cqupt.edu.cn/user.php", True),
+    ("考试安排", "https://jwzx.cqupt.edu.cn/student/ksap.php", True),
+    ("新教务（jw）", "https://jw.cqupt.edu.cn/", False),
 )
+
+# 教务系统在统一身份认证里注册的 service 地址（从它自己的登录跳转里抄来的）
+SSO_SERVICE = "http://jwzx.cqupt.edu.cn/tysfrz/index.php"
+
+
+def login_url_for(service: str) -> str:
+    """统一身份认证登录页地址。"""
+    return ("https://ids.cqupt.edu.cn/authserver/login?service="
+            + urllib.parse.quote(service, safe=""))
 
 _MASCOT_REFS = []          # Tk 的 PhotoImage 必须留引用，否则会被 GC 掉变成空白
 
@@ -1346,6 +1355,211 @@ def _place_mascots(parent, tk, scale: float, S, side: str = "right",
         ttk_label.pack(side=side, anchor=anchor, padx=padx, pady=pady)
         placed += 1
     return placed
+
+
+# =========================================================================
+# 统一身份认证（ids.cqupt.edu.cn）自动登录
+#
+# 教务在线 / 个人界面 / 考试安排 都要过这道认证。摸清的流程：
+#   1. GET 登录页，页面上带一个每次会话都不同的 pwdEncryptSalt（16 字符）
+#   2. 密码用 AES-128-CBC 加密后放进隐藏字段 password：
+#        明文 = 64 位随机字符 + 密码
+#        key  = pwdEncryptSalt
+#        iv   = 随机（CBC 只有第一块受影响，而前 64 字符都是填充，密码不受影响）
+#   3. POST 带上 username / password / execution / _eventId 等
+#   4. 成功会 302 到 service?ticket=ST-xxx，这个 ticket 可以交给浏览器换会话
+#
+# 图片验证码在首次尝试时不强制（只有连续失败后 needCaptcha 才置位），
+# 所以账号登录是可以自动化的；一旦服务端要验证码，这里会明确报错并让人工登录。
+# =========================================================================
+
+_AES_SBOX = None
+
+
+def _gmul(a: int, b: int) -> int:
+    """GF(2^8) 乘法（AES 用）。"""
+    p = 0
+    for _ in range(8):
+        if b & 1:
+            p ^= a
+        hi = a & 0x80
+        a = (a << 1) & 0xFF
+        if hi:
+            a ^= 0x1B
+        b >>= 1
+    return p
+
+
+def _sbox() -> list:
+    """按定义算 S 盒，避免手抄 256 个常量出错。"""
+    global _AES_SBOX
+    if _AES_SBOX is not None:
+        return _AES_SBOX
+    table = [0] * 256
+    for x in range(256):
+        if x == 0:
+            inv = 0
+        else:                       # 逆元 = x^254
+            inv = 1
+            base, exp = x, 254
+            while exp:
+                if exp & 1:
+                    inv = _gmul(inv, base)
+                base = _gmul(base, base)
+                exp >>= 1
+        s = inv
+        for shift in range(1, 5):
+            r = ((inv << shift) | (inv >> (8 - shift))) & 0xFF
+            s ^= r
+        table[x] = s ^ 0x63
+    _AES_SBOX = table
+    return table
+
+
+def _expand_key(key: bytes) -> list:
+    sb = _sbox()
+    if len(key) != 16:
+        raise ValueError("只支持 AES-128")
+    w = [list(key[i * 4:i * 4 + 4]) for i in range(4)]
+    rcon = 1
+    for i in range(4, 44):
+        temp = list(w[i - 1])
+        if i % 4 == 0:
+            temp = temp[1:] + temp[:1]                 # RotWord
+            temp = [sb[b] for b in temp]               # SubWord
+            temp[0] ^= rcon
+            rcon = _gmul(rcon, 2)
+        w.append([w[i - 4][j] ^ temp[j] for j in range(4)])
+    return [sum(w[r * 4:r * 4 + 4], []) for r in range(11)]
+
+
+def _encrypt_block(block: bytes, rk: list) -> bytes:
+    sb = _sbox()
+    state = [block[i] ^ rk[0][i] for i in range(16)]
+    for rnd in range(1, 11):
+        state = [sb[b] for b in state]
+        # ShiftRows（按列存储：state[c*4+r]）
+        state = [state[(i + 4 * (i % 4)) % 16] for i in range(16)]
+        if rnd != 10:
+            mixed = []
+            for c in range(4):
+                a = state[c * 4:c * 4 + 4]
+                mixed += [
+                    _gmul(a[0], 2) ^ _gmul(a[1], 3) ^ a[2] ^ a[3],
+                    a[0] ^ _gmul(a[1], 2) ^ _gmul(a[2], 3) ^ a[3],
+                    a[0] ^ a[1] ^ _gmul(a[2], 2) ^ _gmul(a[3], 3),
+                    _gmul(a[0], 3) ^ a[1] ^ a[2] ^ _gmul(a[3], 2),
+                ]
+            state = mixed
+        state = [state[i] ^ rk[rnd][i] for i in range(16)]
+    return bytes(state)
+
+
+def aes_encrypt(plain: bytes, key: bytes, iv: bytes) -> bytes:
+    """AES-128-CBC + PKCS7 加密。"""
+    rk = _expand_key(key)
+    pad = 16 - len(plain) % 16
+    plain = plain + bytes([pad]) * pad
+    out = bytearray()
+    prev = iv
+    for i in range(0, len(plain), 16):
+        chunk = bytes(a ^ b for a, b in zip(plain[i:i + 16], prev))
+        prev = _encrypt_block(chunk, rk)
+        out += prev
+    return bytes(out)
+
+
+def encrypt_sso_password(password: str, salt: str) -> str:
+    """复刻页面里的 encryptPassword()：返回 base64 密文。"""
+    chars = "ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz2345678"
+    prefix = "".join(random.choice(chars) for _ in range(64))
+    iv = "".join(random.choice(chars) for _ in range(16))
+    data = (prefix + password).encode("utf-8")
+    raw = aes_encrypt(data, salt.encode("utf-8")[:16], iv.encode("utf-8")[:16])
+    return base64.b64encode(raw).decode("ascii")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """拿 302 的 Location 用（ticket 就在里面），不要自动跟过去。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def sso_login(service: str, username: str, password: str, timeout: float = 15.0):
+    """登录统一身份认证，返回 (ok, 带 ticket 的跳转地址 或 错误信息)。"""
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar), _NoRedirect)
+    login_url = ("https://ids.cqupt.edu.cn/authserver/login?service="
+                 + urllib.parse.quote(service, safe=""))
+    try:
+        req = urllib.request.Request(login_url, headers={"User-Agent": USER_AGENT})
+        with opener.open(req, timeout=timeout) as r:
+            html = r.read().decode("utf-8", "replace")
+    except Exception as e:
+        return False, f"打不开登录页：{type(e).__name__}"
+
+    salt = _html_value(html, "pwdEncryptSalt") or ""
+    execution = _html_value(html, "execution") or "e1s1"
+    lt = _html_value(html, "lt")
+    uid = _html_value(html, "uuid")
+
+    fields = {
+        "username": username,
+        "password": encrypt_sso_password(password, salt) if salt else password,
+        "captcha": "",
+        "rememberMe": "on",
+        "lt": lt,
+        "execution": execution,
+        "cllt": "userNameLogin",
+        "dllt": "generalLogin",
+        "_eventId": "submit",
+    }
+    if uid:
+        fields["uuid"] = uid
+
+    body = urllib.parse.urlencode(fields).encode()
+    req = urllib.request.Request(
+        login_url, data=body,
+        headers={"User-Agent": USER_AGENT, "Referer": login_url,
+                 "Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            location = r.headers.get("Location") or ""
+            if "ticket=" in location:
+                return True, location
+            page = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        location = e.headers.get("Location") or ""
+        if "ticket=" in location:
+            return True, location
+        page = (e.read() or b"").decode("utf-8", "replace")
+    except Exception as e:
+        return False, f"提交登录请求失败：{type(e).__name__}"
+
+    tip = _cas_error(page)
+    return False, tip or "登录没有通过（没拿到 ticket）"
+
+
+def _html_value(html: str, name: str) -> str:
+    """取 `id|name="xxx" ... value="yyy"` 里的值。"""
+    for attr in ("id", "name"):
+        m = re.search(r'%s\s*=\s*"%s"[^>]*?value\s*=\s*"([^"]*)"'
+                      % (attr, re.escape(name)), html)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _cas_error(html: str) -> str:
+    """从返回的登录页里抠出错误提示。"""
+    m = re.search(r'id="showErrorTip"[^>]*>\s*<span>([^<]{2,80})</span>', html)
+    if m:
+        return m.group(1).strip()
+    if "验证码" in html and "captcha" in html:
+        return "服务端要求输入图片验证码，请手动登录一次"
+    return ""
 
 
 def _enable_dpi_awareness() -> None:
@@ -1574,27 +1788,55 @@ def run_gui(smoke_test: bool = False) -> int:
         append(f"用浏览器打开：{url}")
         webbrowser.open(url)
 
-    def _open_url(label: str, url: str):
-        """用默认浏览器打开校内系统。
+    def _open_url(label: str, url: str, need_login: bool = False):
+        """打开校内系统；需要登录的先自动过一遍统一身份认证。
 
-        这里刻意只做"打开"，不做自动登录：统一身份认证（ids.cqupt.edu.cn）
-        的密码是前端加密后提交的，而且带验证码，硬做代理登录又脆又容易失败。
-        浏览器自己会记住账号密码，点一下就填好了。
+        自动登录只尝试**一次**，失败就退回普通登录页 —— 因为实测服务端在
+        一次失败之后就会强制图片验证码（连续 4 次都被要求"图形动态码"），
+        硬刷没有意义，还会把账号往锁定方向推。
         """
         import webbrowser
-        append(f"打开 {label}：{url}")
-        if not webbrowser.open(url):
-            append("  （没能调起浏览器，可以手动复制地址）")
+
+        def open_raw(u: str, why: str = ""):
+            append(f"{why}打开 {label}：{u}")
+            if not webbrowser.open(u):
+                append("  （没能调起浏览器，可以手动复制地址）")
+
+        if not need_login:
+            open_raw(url)
+            return
+
+        user = var_user.get().strip()
+        pw = get_password(dict(cfg, username=user))
+        if not user or not pw:
+            open_raw(url, "没保存账号密码，")
+            return
+
+        append(f"正在登录统一身份认证（{user}）…")
+
+        def work():
+            ok, info = sso_login(SSO_SERVICE, user, pw)
+            if ok:
+                # info 是带 ticket 的地址，浏览器打开后 jwzx 会拿 ticket 换自己的会话
+                append("  ✅ 认证成功，正在跳转")
+                open_raw(info, "已登录，")
+                # 拿到会话后再开目标页（第二个标签），否则会重新跳登录
+                root.after(2500, lambda: open_raw(url, "直达目标页，"))
+            else:
+                append(f"  ⚠ 自动登录没成功：{info}")
+                append("  → 已打开登录页，手动登一次即可；之后的点击浏览器会记住")
+                open_raw(login_url_for(SSO_SERVICE), "")
+        threading.Thread(target=work, daemon=True).start()
 
     # ---- 右栏：校内快捷入口 ----
     quick = ttk.LabelFrame(sides, text=" 校内入口 ", padding=S(10))
     quick.pack(fill="x")
-    for label, url in SHORTCUTS:
+    for label, url, need_login in SHORTCUTS:
         ttk.Button(quick, text=label,
-                   command=lambda l=label, u=url: _open_url(l, u)
+                   command=lambda l=label, u=url, n=need_login: _open_url(l, u, n)
                    ).pack(fill="x", pady=(0, S(6)))
 
-    ttk.Label(sides, text="首次打开需在浏览器里\n登录统一身份认证，\n之后浏览器会记住密码。",
+    ttk.Label(sides, text="带自动登录的会先过\n统一身份认证；失败则\n打开登录页手动登。",
               foreground="#888", font=(family, 8), justify="left"
               ).pack(fill="x", pady=(S(8), 0))
 

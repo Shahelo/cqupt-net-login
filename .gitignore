@@ -1,4 +1,4 @@
-# ---- 打包产物：走 GitHub Release，不进仓库 ----
+﻿# ---- 打包产物：走 GitHub Release，不进仓库 ----
 dist/
 *.zip
 *.7z
@@ -22,3 +22,8 @@ config.json
 login.log
 log-error.txt
 debug/
+
+# 抓包/逆向时临时下载的学校页面脚本，不进仓库
+encrypt.js
+login.js
+*.js.tmp
