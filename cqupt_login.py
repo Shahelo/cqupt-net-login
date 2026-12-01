@@ -294,7 +294,10 @@ DEFAULT_CONFIG = {
     "wifi_targets": list(WIFI_TARGETS_DEFAULT),   # 要去连的 SSID 白名单
     "wifi_prefer": WIFI_PREFER_AUTO,  # 优先连哪个：auto / CQUPT / CQUPT-5G / CQUPT-2.4G
     "wifi_wait": 15,                 # 发起连接后最多等几秒变已连接
-    "jw_mode": "new",               # 教务在线按钮默认开新版还是旧版：new / old
+    "jw_mode": "old",               # 教务在线按钮默认开新版还是旧版：new / old
+    "sso_username": "",             # 教务登录用的账号（留空 = 跟校园网账号相同）
+    "sso_password_enc": "",         # 教务密码（DPAPI 加密）
+    "sso_password_plain": "",       # 仅当 DPAPI 不可用时
 }
 
 
@@ -341,6 +344,34 @@ def set_password(cfg: dict, password: str) -> str:
     cfg["password_enc"] = ""
     cfg["password_plain"] = password
     return "明文（DPAPI 不可用）"
+
+
+def get_sso_password(cfg: dict) -> str:
+    """教务（统一认证）用的密码。没单独设置就返回空。"""
+    if cfg.get("sso_password_enc"):
+        return dpapi_decrypt(cfg["sso_password_enc"]) or ""
+    return cfg.get("sso_password_plain", "") or ""
+
+
+def set_sso_password(cfg: dict, password: str) -> str:
+    enc = dpapi_encrypt(password) if password else None
+    if enc:
+        cfg["sso_password_enc"] = enc
+        cfg["sso_password_plain"] = ""
+        return "DPAPI 加密"
+    cfg["sso_password_enc"] = ""
+    cfg["sso_password_plain"] = password
+    return "明文（DPAPI 不可用）"
+
+
+def sso_credentials(cfg: dict):
+    """返回教务登录该用的 (账号, 密码)。
+
+    单独设置过教务账号，就优先用它；否则回落到校园网那套。
+    """
+    user = (cfg.get("sso_username") or "").strip() or (cfg.get("username") or "").strip()
+    pw = get_sso_password(cfg) or get_password(cfg)
+    return user, pw
 
 
 def full_account(cfg: dict) -> str:
@@ -1878,8 +1909,15 @@ def run_gui(smoke_test: bool = False) -> int:
             open_raw(url)
             return
 
-        user = var_user.get().strip()
-        pw = get_password(dict(cfg, username=user))
+        # 教务账号优先：单独设置过就用它，否则用校园网那套
+        c_now = dict(cfg, username=var_user.get().strip())
+        if var_use_sso.get():
+            c_now["sso_username"] = var_sso_user.get().strip()
+            if var_sso_pw.get():
+                c_now = dict(c_now)
+                c_now["sso_password_plain"] = var_sso_pw.get()
+                c_now["sso_password_enc"] = ""
+        user, pw = sso_credentials(c_now)
         if not user or not pw:
             open_raw(url, "没保存账号密码，")
             return
@@ -1940,9 +1978,44 @@ def run_gui(smoke_test: bool = False) -> int:
                    command=lambda l=label, u=url, n=need_login: _open_url(l, u, n)
                    ).pack(fill="x", pady=(0, S(6)))
 
-    ttk.Label(sides, text="点右边按钮切换教务\n新版 / 旧版；带登录的\n会先过统一身份认证。",
+    ttk.Label(sides, text="点「切换」换教务新版/\n旧版；带登录的会先过\n统一身份认证。",
               foreground="#888", font=(family, 8), justify="left"
               ).pack(fill="x", pady=(S(8), 0))
+
+    # ---- 教务账号（可选）：校园卡账号与校园网账号不一致时才用 ----
+    ttk.Label(sides,
+              text="注意：若校园卡账号密码与校园账号密码不同请点击下方设置，"
+                   "登入老版教务在线会优先以设置为主",
+              foreground="#c0392b", font=(family, 8), justify="left",
+              wraplength=S(150)).pack(fill="x", pady=(S(10), 0))
+
+    var_use_sso = tk.BooleanVar(
+        value=bool((cfg.get("sso_username") or "").strip()
+                   or cfg.get("sso_password_enc") or cfg.get("sso_password_plain")))
+    sso_box = ttk.LabelFrame(sides, text=" 教务账号 ", padding=S(8))
+    var_sso_user = tk.StringVar(value=cfg.get("sso_username", ""))
+    var_sso_pw = tk.StringVar(value=get_sso_password(cfg))
+
+    def _toggle_sso():
+        if var_use_sso.get():
+            sso_box.pack(fill="x", pady=(S(6), 0))
+        else:
+            sso_box.pack_forget()
+
+    ttk.Checkbutton(sides, text="设置教务账号密码", variable=var_use_sso,
+                    command=_toggle_sso).pack(anchor="w", pady=(S(6), 0))
+
+    sso_form = ttk.Frame(sso_box)
+    sso_form.pack(fill="x")
+    sso_form.columnconfigure(1, weight=1)
+    ttk.Label(sso_form, text="账号").grid(row=0, column=0, sticky="w", pady=S(2))
+    ttk.Entry(sso_form, textvariable=var_sso_user, width=12).grid(
+        row=0, column=1, sticky="ew", padx=(S(6), 0), pady=S(2))
+    ttk.Label(sso_form, text="密码").grid(row=1, column=0, sticky="w", pady=S(2))
+    ttk.Entry(sso_form, textvariable=var_sso_pw, show="●", width=12).grid(
+        row=1, column=1, sticky="ew", padx=(S(6), 0), pady=S(2))
+    if var_use_sso.get():
+        sso_box.pack(fill="x", pady=(S(6), 0))
 
     def collect() -> dict:
         c = dict(cfg)
@@ -1953,6 +2026,16 @@ def run_gui(smoke_test: bool = False) -> int:
         c["wifi_prefer"] = dict(WIFI_PREFER_LABELS).get(
             var_prefer_label.get(), WIFI_PREFER_AUTO)
         c["jw_mode"] = "old" if state["jw_old"] else "new"
+        # 教务账号：留空表示跟校园网账号一致
+        sso_user = var_sso_user.get().strip() if var_use_sso.get() else ""
+        sso_pw = var_sso_pw.get() if var_use_sso.get() else ""
+        c["sso_username"] = sso_user
+        if sso_pw and sso_pw != get_sso_password(c):
+            mode = set_sso_password(c, sso_pw)
+            append(f"教务密码已保存（{mode}）")
+        elif not sso_user and not sso_pw:
+            c["sso_password_enc"] = ""
+            c["sso_password_plain"] = ""
         # 只有密码真的变了才重新加密、才提示。
         # 否则每点一次都会重新加密一遍（DPAPI 带随机盐，密文每次都不同），
         # 文件被无谓改写，还会刷出误导人的"密码已保存"。
