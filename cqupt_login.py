@@ -294,6 +294,7 @@ DEFAULT_CONFIG = {
     "wifi_targets": list(WIFI_TARGETS_DEFAULT),   # 要去连的 SSID 白名单
     "wifi_prefer": WIFI_PREFER_AUTO,  # 优先连哪个：auto / CQUPT / CQUPT-5G / CQUPT-2.4G
     "wifi_wait": 15,                 # 发起连接后最多等几秒变已连接
+    "jw_mode": "new",               # 教务在线按钮默认开新版还是旧版：new / old
 }
 
 
@@ -1322,13 +1323,16 @@ def get_autostart() -> bool:
 APP_CREDIT = "本软件由重邮山狐无偿提供"
 
 # 右栏的校内快捷入口：(按钮名, 目标地址, 是否需要先登录统一身份认证)
+# 教务在线单独一处（带"新/旧"切换），不在这个列表里。
 SHORTCUTS = (
-    ("学在重邮", "http://lms.tc.cqupt.edu.cn/user/index", False),
-    ("教务在线（旧版）", "https://jwzx.cqupt.edu.cn/indexold.php", True),
-    ("个人界面", "https://jwzx.cqupt.edu.cn/user.php", True),
+    ("学在重邮", "http://lms.tc.cqupt.edu.cn/user/index", True),
+    ("个人数据服务", "https://jwzx.cqupt.edu.cn/user.php", True),
     ("考试安排", "https://jwzx.cqupt.edu.cn/student/ksap.php", True),
-    ("新教务（jw）", "https://jw.cqupt.edu.cn/", False),
 )
+
+# 教务在线的两个版本
+JW_NEW = "https://jw.cqupt.edu.cn/"
+JW_OLD = "https://jwzx.cqupt.edu.cn/indexold.php"
 
 # 教务系统在统一身份认证里注册的 service 地址（从它自己的登录跳转里抄来的）
 SSO_SERVICE = "http://jwzx.cqupt.edu.cn/tysfrz/index.php"
@@ -1338,6 +1342,33 @@ def login_url_for(service: str) -> str:
     """统一身份认证登录页地址。"""
     return ("https://ids.cqupt.edu.cn/authserver/login?service="
             + urllib.parse.quote(service, safe=""))
+
+
+def resolve_cas_service(url: str, timeout: float = 10.0):
+    """跟着跳转找到这个系统在统一认证里的 service 地址。
+
+    学在重邮这类系统，service 后面还挂着它自己的 state 参数，
+    所以不能写死，必须现问。返回 None 表示它不需要登录。
+    """
+    opener = urllib.request.build_opener(_NoRedirect)
+    cur = url
+    for _ in range(5):
+        req = urllib.request.Request(cur, headers={"User-Agent": USER_AGENT})
+        try:
+            opener.open(req, timeout=timeout)
+            return None                     # 没有跳转 = 不需要登录
+        except urllib.error.HTTPError as e:
+            loc = e.headers.get("Location") or ""
+        except Exception:
+            return None
+        if not loc:
+            return None
+        if "authserver/login" in loc and "service=" in loc:
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(loc).query)
+            svc = (q.get("service") or [""])[0]
+            return svc or None
+        cur = urllib.parse.urljoin(cur, loc)
+    return None
 
 _MASCOT_REFS = []          # Tk 的 PhotoImage 必须留引用，否则会被 GC 掉变成空白
 
@@ -1691,21 +1722,36 @@ def run_gui(smoke_test: bool = False) -> int:
     ttk.Label(form, text="学号/账号").grid(row=0, column=0, sticky="w", pady=S(4))
     var_user = tk.StringVar(value=cfg.get("username", ""))
     ent_user = ttk.Entry(form, textvariable=var_user)
-    ent_user.grid(row=0, column=1, sticky="ew", padx=(S(8), 0), pady=S(4))
+    ent_user.grid(row=0, column=1, columnspan=3, sticky="ew",
+                  padx=(S(8), 0), pady=S(4))
 
     ttk.Label(form, text="密码").grid(row=1, column=0, sticky="w", pady=S(4))
     var_pw = tk.StringVar()
     ent_pw = ttk.Entry(form, textvariable=var_pw, show="●")
-    ent_pw.grid(row=1, column=1, sticky="ew", padx=(S(8), 0), pady=S(4))
+    ent_pw.grid(row=1, column=1, columnspan=3, sticky="ew",
+                padx=(S(8), 0), pady=S(4))
     saved_pw = get_password(cfg)
     if saved_pw:
         ent_pw.insert(0, saved_pw)
 
-    ttk.Label(form, text="运营商").grid(row=2, column=0, sticky="w", pady=S(4))
+    # 运营商 与 WiFi 优先 并排（WiFi 优先原来在高级设置里，挪出来更顺手）
+    row2 = ttk.Frame(form)
+    row2.grid(row=2, column=0, columnspan=4, sticky="w", pady=S(4))
+    ttk.Label(row2, text="运营商").pack(side="left")
     var_isp = tk.StringVar(value=cfg.get("isp", ISP_DEFAULT))
-    cmb_isp = ttk.Combobox(form, textvariable=var_isp, state="readonly",
-                           values=list(ISP_MAP.keys()), width=10)
-    cmb_isp.grid(row=2, column=1, sticky="w", padx=(S(8), 0), pady=S(4))
+    cmb_isp = ttk.Combobox(row2, textvariable=var_isp, state="readonly",
+                           values=list(ISP_MAP.keys()), width=8)
+    cmb_isp.pack(side="left", padx=(S(8), S(22)))
+
+    ttk.Label(row2, text="WiFi 优先").pack(side="left")
+    var_prefer_label = tk.StringVar(
+        value=next((lab for lab, val in WIFI_PREFER_LABELS
+                    if val == (cfg.get("wifi_prefer") or WIFI_PREFER_AUTO)),
+                   WIFI_PREFER_LABELS[0][0]))
+    cmb_prefer = ttk.Combobox(
+        row2, textvariable=var_prefer_label, state="readonly", width=16,
+        values=[lab for lab, _v in WIFI_PREFER_LABELS])
+    cmb_prefer.pack(side="left", padx=(S(8), 0))
 
     # 两个常用开关放主区域，不藏进「高级」
     var_auto = tk.BooleanVar(value=get_autostart())
@@ -1716,31 +1762,17 @@ def run_gui(smoke_test: bool = False) -> int:
     ttk.Checkbutton(outer, text="没连 WiFi 时自动连接校园网（CQUPT）",
                     variable=var_wifi).pack(anchor="w", pady=(S(4), 0))
 
-    # 高级区默认折叠：高缩放/小屏幕上省下的高度全留给日志区
+    # 高级区默认折叠：只留基本不用改的门户地址
     adv = ttk.LabelFrame(outer, text=" 高级设置 ", padding=S(10))
     adv.columnconfigure(1, weight=1)
 
-    ttk.Label(adv, text="WiFi 优先").grid(row=0, column=0, sticky="w")
-    var_prefer_label = tk.StringVar(
-        value=next((lab for lab, val in WIFI_PREFER_LABELS
-                    if val == (cfg.get("wifi_prefer") or WIFI_PREFER_AUTO)),
-                   WIFI_PREFER_LABELS[0][0]))
-    cmb_prefer = ttk.Combobox(
-        adv, textvariable=var_prefer_label, state="readonly", width=18,
-        values=[lab for lab, _v in WIFI_PREFER_LABELS])
-    cmb_prefer.grid(row=0, column=1, sticky="w", padx=(S(8), 0))
-    ttk.Label(adv, text="没连 WiFi 时优先连哪个（其余按信号强弱兜底）。",
-              foreground="#888", font=(family, 8)).grid(
-        row=1, column=1, sticky="w", padx=(S(8), 0))
-
-    ttk.Label(adv, text="门户地址").grid(row=2, column=0, sticky="w", pady=(S(8), 0))
+    ttk.Label(adv, text="门户地址").grid(row=0, column=0, sticky="w")
     var_portal = tk.StringVar(value=cfg.get("portal_override", ""))
-    ttk.Entry(adv, textvariable=var_portal).grid(row=2, column=1,
-                                                 sticky="ew", padx=(S(8), 0),
-                                                 pady=(S(8), 0))
+    ttk.Entry(adv, textvariable=var_portal).grid(row=0, column=1,
+                                                 sticky="ew", padx=(S(8), 0))
     ttk.Label(adv, text="留空 = 自动探测（推荐）。换网络环境才需要填。",
               foreground="#888", font=(family, 8)).grid(
-        row=3, column=1, sticky="w", padx=(S(8), 0))
+        row=1, column=1, sticky="w", padx=(S(8), 0))
 
     var_adv = tk.BooleanVar(value=False)
 
@@ -1750,7 +1782,7 @@ def run_gui(smoke_test: bool = False) -> int:
         else:
             adv.pack_forget()
 
-    ttk.Checkbutton(outer, text="高级设置（WiFi 优先 / 门户地址）", variable=var_adv,
+    ttk.Checkbutton(outer, text="高级设置（门户地址）", variable=var_adv,
                     command=_toggle_adv).pack(anchor="w", pady=(S(6), 0))
 
     # 按钮行：用 grid 让"清除密码"始终贴右边，窄窗口下也不会挤在一起
@@ -1851,9 +1883,13 @@ def run_gui(smoke_test: bool = False) -> int:
         append(f"正在登录统一身份认证（{user}）…")
 
         def work():
-            ok, info = sso_login(SSO_SERVICE, user, pw)
+            # 学在重邮这类系统的 service 里带自己的 state，必须现问一次
+            service = SSO_SERVICE
+            if "jwzx.cqupt.edu.cn" not in url:
+                service = resolve_cas_service(url) or SSO_SERVICE
+            ok, info = sso_login(service, user, pw)
             if ok:
-                # info 是带 ticket 的地址，浏览器打开后 jwzx 会拿 ticket 换自己的会话
+                # info 是带 ticket 的地址，浏览器打开后对方站点会拿 ticket 换自己的会话
                 append("  ✅ 认证成功，正在跳转")
                 open_raw(info, "已登录，")
                 # 拿到会话后再开目标页（第二个标签），否则会重新跳登录
@@ -1861,18 +1897,44 @@ def run_gui(smoke_test: bool = False) -> int:
             else:
                 append(f"  ⚠ 自动登录没成功：{info}")
                 append("  → 已打开登录页，手动登一次即可；之后的点击浏览器会记住")
-                open_raw(login_url_for(SSO_SERVICE), "")
+                open_raw(login_url_for(service), "")
         threading.Thread(target=work, daemon=True).start()
 
     # ---- 右栏：校内快捷入口 ----
     quick = ttk.LabelFrame(sides, text=" 校内入口 ", padding=S(10))
     quick.pack(fill="x")
+
+    # 第一行：教务在线 + 新/旧 切换
+    jw_row = ttk.Frame(quick)
+    jw_row.pack(fill="x", pady=(0, S(6)))
+    jw_row.columnconfigure(0, weight=1)
+
+    state = {"jw_old": (cfg.get("jw_mode") or "new") == "old"}
+
+    def _open_jw():
+        if state["jw_old"]:
+            _open_url("教务在线（旧版）", JW_OLD, True)
+        else:
+            _open_url("教务在线（新版）", JW_NEW, False)
+
+    ttk.Button(jw_row, text="教务在线", command=_open_jw).grid(
+        row=0, column=0, sticky="ew")
+    var_jw = tk.StringVar(value="旧" if state["jw_old"] else "新")
+
+    def _toggle_jw():
+        state["jw_old"] = not state["jw_old"]
+        var_jw.set("旧" if state["jw_old"] else "新")
+        append(f"教务在线已切到{'旧版' if state['jw_old'] else '新版'}")
+
+    ttk.Button(jw_row, textvariable=var_jw, width=3, command=_toggle_jw).grid(
+        row=0, column=1, sticky="e", padx=(S(6), 0))
+
     for label, url, need_login in SHORTCUTS:
         ttk.Button(quick, text=label,
                    command=lambda l=label, u=url, n=need_login: _open_url(l, u, n)
                    ).pack(fill="x", pady=(0, S(6)))
 
-    ttk.Label(sides, text="带自动登录的会先过\n统一身份认证；失败则\n打开登录页手动登。",
+    ttk.Label(sides, text="点右边按钮切换教务\n新版 / 旧版；带登录的\n会先过统一身份认证。",
               foreground="#888", font=(family, 8), justify="left"
               ).pack(fill="x", pady=(S(8), 0))
 
@@ -1884,6 +1946,7 @@ def run_gui(smoke_test: bool = False) -> int:
         c["auto_connect_wifi"] = bool(var_wifi.get())
         c["wifi_prefer"] = dict(WIFI_PREFER_LABELS).get(
             var_prefer_label.get(), WIFI_PREFER_AUTO)
+        c["jw_mode"] = "old" if state["jw_old"] else "new"
         # 只有密码真的变了才重新加密、才提示。
         # 否则每点一次都会重新加密一遍（DPAPI 带随机盐，密文每次都不同），
         # 文件被无谓改写，还会刷出误导人的"密码已保存"。
