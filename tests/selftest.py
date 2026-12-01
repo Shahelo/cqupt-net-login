@@ -257,6 +257,23 @@ def test_wifi_decisions():
     check("附近没有校园网：不去尝试连接", not calls, str(calls))
     check("提示附近没有", "没有校园网" in note, note)
 
+    # ---- WiFi 优先策略 ----
+    print("\n⑩-2 WiFi 优先：指定 SSID 时要盖过信号强弱")
+    three = [("CQUPT", 40), ("CQUPT-2.4G", 60), ("CQUPT-5G", 90)]
+
+    def run_pref(prefer):
+        patch(offline, three)
+        c2 = dict(cfg, wifi_prefer=prefer)
+        cqupt_login.ensure_campus_wifi(c2)
+        return list(calls)
+
+    check("auto：选信号最强的 CQUPT-5G", run_pref("auto") == ["CQUPT-5G"])
+    check("优先 CQUPT-2.4G：即使 5G 信号更强也连 2.4G",
+          run_pref("CQUPT-2.4G") == ["CQUPT-2.4G"])
+    check("优先 CQUPT：连普通 CQUPT",
+          run_pref("CQUPT") == ["CQUPT"])
+    check("未知取值按 auto 处理", run_pref("垃圾值") == ["CQUPT-5G"])
+
     patch(offline, scan, connect_ok=False)
     note = cqupt_login.ensure_campus_wifi(cfg)
     # 扫描里白名单只有 CQUPT(40) 和 CQUPT-5G(84)，CQUPT-2778G 不该被试

@@ -113,6 +113,15 @@ PASSWORD_ERROR_HINTS = ["密码错误", "账号或密码", "用户名或密码"]
 # 不能放进来 —— 没有 WiFi 密码连不上，强行尝试只会留下失败记录。
 WIFI_TARGETS_DEFAULT = ("CQUPT", "CQUPT-5G", "CQUPT-2.4G")
 
+# 自动连 WiFi 时的优先策略：auto = 信号最强；也可以指定某个 SSID 优先
+WIFI_PREFER_AUTO = "auto"
+WIFI_PREFER_LABELS = (
+    ("自动（信号最强）", WIFI_PREFER_AUTO),
+    ("CQUPT（普通）", "CQUPT"),
+    ("CQUPT-5G（优先 5G）", "CQUPT-5G"),
+    ("CQUPT-2.4G（优先 2.4G）", "CQUPT-2.4G"),
+)
+
 
 # =========================================================================
 # 输出与文件路径
@@ -283,6 +292,7 @@ DEFAULT_CONFIG = {
     "settle_timeout": DEFAULT_SETTLE_TIMEOUT,  # 提交后等网络生效的秒数
     "auto_connect_wifi": True,       # 没连 WiFi 时自己去连校园网
     "wifi_targets": list(WIFI_TARGETS_DEFAULT),   # 要去连的 SSID 白名单
+    "wifi_prefer": WIFI_PREFER_AUTO,  # 优先连哪个：auto / CQUPT / CQUPT-5G / CQUPT-2.4G
     "wifi_wait": 15,                 # 发起连接后最多等几秒变已连接
 }
 
@@ -602,7 +612,13 @@ def ensure_campus_wifi(cfg: dict, verbose: bool = True) -> str:
         log(f"   附近没扫到 {'/'.join(targets)}，放弃", quiet=not verbose)
         return "附近没有校园网 WiFi"
 
-    cands.sort(key=lambda x: -x[1])
+    # 排序：先按「优先连接哪个」挑，剩下的按信号从强到弱
+    prefer = (cfg.get("wifi_prefer") or WIFI_PREFER_AUTO).strip()
+    if prefer in targets:
+        cands.sort(key=lambda x: (0 if x[0] == prefer else 1, -x[1]))
+        log(f"   优先连接 {prefer}（其余按信号排序）", quiet=not verbose)
+    else:
+        cands.sort(key=lambda x: -x[1])
     for ssid, sig in cands[:3]:
         log(f"   尝试连接 {ssid}（信号 {sig}%）", quiet=not verbose)
         if connect_wifi(ssid) and wait_wifi(ssid, budget):
@@ -1701,15 +1717,30 @@ def run_gui(smoke_test: bool = False) -> int:
                     variable=var_wifi).pack(anchor="w", pady=(S(4), 0))
 
     # 高级区默认折叠：高缩放/小屏幕上省下的高度全留给日志区
-    adv = ttk.LabelFrame(outer, text=" 门户地址（一般不用改） ", padding=S(10))
+    adv = ttk.LabelFrame(outer, text=" 高级设置 ", padding=S(10))
     adv.columnconfigure(1, weight=1)
-    ttk.Label(adv, text="门户地址").grid(row=0, column=0, sticky="w")
-    var_portal = tk.StringVar(value=cfg.get("portal_override", ""))
-    ttk.Entry(adv, textvariable=var_portal).grid(row=0, column=1,
-                                                 sticky="ew", padx=(S(8), 0))
-    ttk.Label(adv, text="留空 = 自动探测（推荐）。换网络环境才需要填。",
+
+    ttk.Label(adv, text="WiFi 优先").grid(row=0, column=0, sticky="w")
+    var_prefer_label = tk.StringVar(
+        value=next((lab for lab, val in WIFI_PREFER_LABELS
+                    if val == (cfg.get("wifi_prefer") or WIFI_PREFER_AUTO)),
+                   WIFI_PREFER_LABELS[0][0]))
+    cmb_prefer = ttk.Combobox(
+        adv, textvariable=var_prefer_label, state="readonly", width=18,
+        values=[lab for lab, _v in WIFI_PREFER_LABELS])
+    cmb_prefer.grid(row=0, column=1, sticky="w", padx=(S(8), 0))
+    ttk.Label(adv, text="没连 WiFi 时优先连哪个（其余按信号强弱兜底）。",
               foreground="#888", font=(family, 8)).grid(
         row=1, column=1, sticky="w", padx=(S(8), 0))
+
+    ttk.Label(adv, text="门户地址").grid(row=2, column=0, sticky="w", pady=(S(8), 0))
+    var_portal = tk.StringVar(value=cfg.get("portal_override", ""))
+    ttk.Entry(adv, textvariable=var_portal).grid(row=2, column=1,
+                                                 sticky="ew", padx=(S(8), 0),
+                                                 pady=(S(8), 0))
+    ttk.Label(adv, text="留空 = 自动探测（推荐）。换网络环境才需要填。",
+              foreground="#888", font=(family, 8)).grid(
+        row=3, column=1, sticky="w", padx=(S(8), 0))
 
     var_adv = tk.BooleanVar(value=False)
 
@@ -1719,7 +1750,7 @@ def run_gui(smoke_test: bool = False) -> int:
         else:
             adv.pack_forget()
 
-    ttk.Checkbutton(outer, text="高级设置（手动指定门户地址）", variable=var_adv,
+    ttk.Checkbutton(outer, text="高级设置（WiFi 优先 / 门户地址）", variable=var_adv,
                     command=_toggle_adv).pack(anchor="w", pady=(S(6), 0))
 
     # 按钮行：用 grid 让"清除密码"始终贴右边，窄窗口下也不会挤在一起
@@ -1735,6 +1766,11 @@ def run_gui(smoke_test: bool = False) -> int:
     btn_open.grid(row=0, column=2, sticky="w", padx=(S(8), 0))
     btn_clear = ttk.Button(btns, text="清除保存的密码")
     btn_clear.grid(row=0, column=4, sticky="e")
+
+    # 调试/截图用：让高级区默认展开（需要 btns 已存在，所以放这里）
+    if os.environ.get("CQUPT_GUI_EXPAND_ADV"):
+        var_adv.set(True)
+        _toggle_adv()
 
     var_status = tk.StringVar(value="就绪")
     lbl_status = ttk.Label(outer, textvariable=var_status,
@@ -1846,6 +1882,8 @@ def run_gui(smoke_test: bool = False) -> int:
         c["isp"] = var_isp.get() or ISP_DEFAULT
         c["portal_override"] = var_portal.get().strip()
         c["auto_connect_wifi"] = bool(var_wifi.get())
+        c["wifi_prefer"] = dict(WIFI_PREFER_LABELS).get(
+            var_prefer_label.get(), WIFI_PREFER_AUTO)
         # 只有密码真的变了才重新加密、才提示。
         # 否则每点一次都会重新加密一遍（DPAPI 带随机盐，密文每次都不同），
         # 文件被无谓改写，还会刷出误导人的"密码已保存"。
