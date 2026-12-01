@@ -1924,16 +1924,15 @@ def run_gui(smoke_test: bool = False) -> int:
     var_jw_main = tk.StringVar()
     ttk.Button(jw_row, textvariable=var_jw_main, command=_open_jw).grid(
         row=0, column=0, sticky="ew")
-    var_jw = tk.StringVar(value="旧" if state["jw_old"] else "新")
     var_jw_main.set("旧版教务在线" if state["jw_old"] else "新版教务在线")
 
     def _toggle_jw():
         state["jw_old"] = not state["jw_old"]
-        var_jw.set("旧" if state["jw_old"] else "新")
         var_jw_main.set("旧版教务在线" if state["jw_old"] else "新版教务在线")
         append(f"教务在线已切到{'旧版' if state['jw_old'] else '新版'}")
 
-    ttk.Button(jw_row, textvariable=var_jw, width=3, command=_toggle_jw).grid(
+    # 小按钮固定显示「切换」，当前是哪一版看左边按钮标题
+    ttk.Button(jw_row, text="切换", width=6, command=_toggle_jw).grid(
         row=0, column=1, sticky="e", padx=(S(6), 0))
 
     for label, url, need_login in SHORTCUTS:

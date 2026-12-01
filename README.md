@@ -96,7 +96,7 @@ python cqupt_login.py watch      :: 后台保活，掉线自动重连
 | 个人服务 | `jwzx.cqupt.edu.cn/user.php` | ✅ |
 | 考试安排 | `jwzx.cqupt.edu.cn/student/ksap.php` | ✅ |
 
-**「教务在线」右边那个小按钮**是版本切换：按钮标题会跟着变
+**「教务在线」右边那个「切换」按钮**用来换版本：左边按钮标题会跟着变
 （`新版教务在线` ↔ `旧版教务在线`），选择会记住。新版不需要登录，旧版要过统一认证。
 
 **学在重邮为什么没有自动登录**：它走的是 Keycloak broker，service 里那个 `state`
