@@ -1325,8 +1325,12 @@ APP_CREDIT = "本软件由重邮山狐无偿提供"
 # 右栏的校内快捷入口：(按钮名, 目标地址, 是否需要先登录统一身份认证)
 # 教务在线单独一处（带"新/旧"切换），不在这个列表里。
 SHORTCUTS = (
-    ("学在重邮", "http://lms.tc.cqupt.edu.cn/user/index", True),
-    ("个人数据服务", "https://jwzx.cqupt.edu.cn/user.php", True),
+    # 学在重邮走的是 Keycloak broker：service 里那个 state 绑定了「浏览器会话」。
+    # 后台拿到的 ticket 交给浏览器时，浏览器没有对应的 cookie，
+    # broker 会判定 state 无效、直接弹回登录页（实测就是那个空白登录框）。
+    # 所以这里不做自动登录，只打开页面，让浏览器用自己的会话去登。
+    ("学在重邮", "http://lms.tc.cqupt.edu.cn/user/index", False),
+    ("个人服务", "https://jwzx.cqupt.edu.cn/user.php", True),
     ("考试安排", "https://jwzx.cqupt.edu.cn/student/ksap.php", True),
 )
 
@@ -1917,13 +1921,16 @@ def run_gui(smoke_test: bool = False) -> int:
         else:
             _open_url("教务在线（新版）", JW_NEW, False)
 
-    ttk.Button(jw_row, text="教务在线", command=_open_jw).grid(
+    var_jw_main = tk.StringVar()
+    ttk.Button(jw_row, textvariable=var_jw_main, command=_open_jw).grid(
         row=0, column=0, sticky="ew")
     var_jw = tk.StringVar(value="旧" if state["jw_old"] else "新")
+    var_jw_main.set("旧版教务在线" if state["jw_old"] else "新版教务在线")
 
     def _toggle_jw():
         state["jw_old"] = not state["jw_old"]
         var_jw.set("旧" if state["jw_old"] else "新")
+        var_jw_main.set("旧版教务在线" if state["jw_old"] else "新版教务在线")
         append(f"教务在线已切到{'旧版' if state['jw_old'] else '新版'}")
 
     ttk.Button(jw_row, textvariable=var_jw, width=3, command=_toggle_jw).grid(

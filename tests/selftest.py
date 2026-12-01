@@ -341,7 +341,13 @@ def test_aes_and_sso():
     check("能抠出认证错误提示", "用户名密码有误" in err, err)
 
     need = [n for n, _u, need_login in cqupt_login.SHORTCUTS if need_login]
-    check("三个教务相关入口标记了需要登录", len(need) == 3, str(need))
+    check("个人服务 / 考试安排 需要登录", need == ["个人服务", "考试安排"], str(need))
+    check("学在重邮不自动登录（Keycloak state 绑浏览器会话）",
+          all(n != "学在重邮" for n in need), str(need))
+    check("教务在线提供新旧两个地址",
+          cqupt_login.JW_NEW.startswith("https://jw.cqupt.edu.cn")
+          and "indexold.php" in cqupt_login.JW_OLD,
+          cqupt_login.JW_OLD)
 
 
 if __name__ == "__main__":
