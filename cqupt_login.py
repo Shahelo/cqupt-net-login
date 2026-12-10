@@ -989,14 +989,31 @@ def describe_body(text: str) -> str:
     return ""
 
 
+_SECRET_PARAM_RE = re.compile(
+    r"\b(user_password|upass|password|passwd|pwd|captcha)=([^&\s\"'<>]*)", re.I)
+
+
+def redact(text: str) -> str:
+    """把 URL / 表单里可能带的口令打码。
+
+    eportal 接口的密码是放在查询串里的（user_password=xxx），
+    存调试响应前必须先过这一层，否则明文就落到磁盘上了。
+    """
+    if not text:
+        return text
+    return _SECRET_PARAM_RE.sub(lambda m: f"{m.group(1)}=***", text)
+
+
 def save_debug(name: str, resp: Resp) -> None:
     try:
         d = os.path.join(data_dir(), "debug")
         os.makedirs(d, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         path = os.path.join(d, f"{stamp}_{name}.html")
+        url = redact(resp.final_url)
+        body = redact(resp.text)
         with open(path, "w", encoding="utf-8") as f:
-            f.write(f"URL: {resp.final_url}\nSTATUS: {resp.status}\n\n{resp.text}")
+            f.write(f"URL: {url}\nSTATUS: {resp.status}\n\n{body}")
         log(f"  响应已存到 {path}")
     except Exception:
         pass

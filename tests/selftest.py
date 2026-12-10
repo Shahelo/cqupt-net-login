@@ -139,6 +139,7 @@ def main():
     test_wifi_decisions()
     test_password_no_noise()
     test_aes_and_sso()
+    test_debug_redaction()
 
     print("\n" + "=" * 56)
     if failures:
@@ -348,6 +349,31 @@ def test_aes_and_sso():
           cqupt_login.JW_NEW.startswith("https://jw.cqupt.edu.cn")
           and "indexold.php" in cqupt_login.JW_OLD,
           cqupt_login.JW_OLD)
+
+
+def test_debug_redaction():
+    """调试响应落盘时必须打码，不能把明文口令写出来。"""
+    print("\n⑬ 调试响应打码（口令不能落盘）")
+    url = ("http://192.168.200.2:801/eportal/?c=Portal&a=login"
+           "&user_password=PLAINTEXT-PW&upass=OTHER-PW&wlan_user_ip=1.2.3.4")
+    out = cqupt_login.redact(url)
+    check("URL 里的口令被打码",
+          "PLAINTEXT-PW" not in out and "OTHER-PW" not in out, out)
+    check("非敏感参数保留", "wlan_user_ip=1.2.3.4" in out, out)
+    check("空串安全", cqupt_login.redact("") == "")
+
+    # 真实落盘路径也检查一遍
+    import os
+    resp = cqupt_login.Resp(500, url, {}, b"<html>err</html>")
+    cqupt_login.save_debug("selftest-redact", resp)
+    d = os.path.join(cqupt_login.data_dir(), "debug")
+    hit = False
+    for name in os.listdir(d):
+        if name.endswith("_selftest-redact.html"):
+            data = open(os.path.join(d, name), encoding="utf-8").read()
+            hit = "PLAINTEXT-PW" not in data and "user_password=***" in data
+            os.remove(os.path.join(d, name))
+    check("写到磁盘的调试文件里没有明文口令", hit)
 
 
 if __name__ == "__main__":
