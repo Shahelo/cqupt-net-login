@@ -1348,22 +1348,36 @@ def do_login(cfg: dict, verbose: bool = False, force_strategy: str = "",
     return LoginResult(False, msg, "", detail)
 
 
-def do_logout(timeout: float = 6.0) -> bool:
-    """注销下线。参数照抄 a42.js 的 logout_portal()。
+def do_logout(timeout: float = 6.0, verbose: bool = False) -> bool:
+    """注销下线：把几种已知的注销方式都试一遍。
 
-    注意：注销和"记住密码"是两件事，注销不会删掉本地保存的账号密码。
+    为什么要试多种：AC 可能留下幽灵会话（AC 认为 IP 在线、ACL 却是关的），
+    只打一个注销接口经常「无明确回复」，得把 ACSetting / Portal / F.htm 都试过。
+    注销和「记住密码」是两件事，注销不会删本地保存的账号密码。
     """
     cfg = load_config()
     portal = (cfg.get("portal_override") or "").strip() or DEFAULT_PORTAL_URL
     q = portal_query(portal)
     host = urllib.parse.urlsplit(portal).hostname or DEFAULT_PORTAL_HOST
     ip = q.get("wlanuserip") or q.get("ip") or local_ip_for(host)
+    acct = (cfg.get("username") or "").strip()
+
+    sess = Session(timeout=timeout)
+    targets = []
+
+    ac_url = f"http://{host}:801/eportal/?c=ACSetting&a=Logout&ver=1.0&url=drappall"
+    targets.append(("ACSetting Logout (GET)",
+                    lambda: sess.get(ac_url, timeout=timeout)))
+    targets.append(("ACSetting Logout (POST)",
+                    lambda: sess.post(ac_url, {"DDDDD": acct, "upass": ""},
+                                      timeout=timeout)))
+
     params = {
         "c": "Portal", "a": "logout",
         "login_method": LOGIN_METHOD,
-        "user_account": "drcom",      # 门户要求随便填，非空即可
+        "user_account": acct or "drcom",
         "user_password": "123",
-        "ac_logout": "1",             # 多 AC 环境下注销
+        "ac_logout": "1",
         "register_mode": "1",
         "wlan_user_ip": ip,
         "wlan_ac_ip": q.get("wlanacip", ""),
@@ -1372,23 +1386,35 @@ def do_logout(timeout: float = 6.0) -> bool:
         "callback": "dr1004",
         "v": str(random.randint(100, 9999)),
     }
-    sess = Session(timeout=timeout)
-    ok = False
-    for url in (eportal_base(portal) + "?" + urllib.parse.urlencode(params), LOGOUT_URL):
+    targets.append(("Portal 注销",
+                    lambda: sess.get(eportal_base(portal) + "?"
+                                     + urllib.parse.urlencode(params),
+                                     timeout=timeout)))
+    targets.append(("F.htm", lambda: sess.get(LOGOUT_URL, timeout=timeout)))
+    targets.append(("a79.htm?logout",
+                    lambda: sess.get(f"http://{host}/a79.htm?logout=1",
+                                     timeout=timeout)))
+
+    any_ok = False
+    for name, call in targets:
         try:
-            r = sess.get(url, timeout=timeout)
-            j = parse_jsonp(r.text)
-            if j is None or str(j.get("result", "")) in ("1", "ok"):
-                ok = True
-                break
-        except Exception:
-            pass
-    if ok and ip:
-        # 复查一下：还在线就说明注销没生效
-        time.sleep(1.5)
-        online = probe_network(sess, timeout=timeout).online
-        return not online
-    return ok
+            r = call()
+        except Exception as e:
+            if verbose:
+                log(f"   {name}：请求失败 {type(e).__name__}")
+            continue
+        note = acsetting_note(r.text) or describe_body(r.text)
+        j = parse_jsonp(r.text)
+        if j is not None and not note:
+            note = f"result={j.get('result')}"
+        if verbose:
+            log(f"   {name}：HTTP {r.status}  {note[:60]}")
+        if note:
+            any_ok = True
+
+    if not any_ok and verbose:
+        log("   所有注销方式都没有明确回复")
+    return any_ok
 
 
 def do_status(cfg: dict, verbose: bool = False) -> bool:
@@ -2372,7 +2398,7 @@ def main(argv=None) -> int:
         return 0 if do_status(cfg, verbose=args.verbose) else 1
 
     if args.cmd == "logout":
-        ok = do_logout()
+        ok = do_logout(verbose=True)
         emit("已注销" if ok else "注销请求没成功（可能本来就没在线）")
         return 0 if ok else 1
 
