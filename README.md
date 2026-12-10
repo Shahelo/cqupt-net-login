@@ -225,22 +225,52 @@ JS 用 `AES-128-CBC` 加密 `64位随机前缀 + 密码` 再放进隐藏字段�
 ① 探测 GET http://connect.rom.miui.com/generate_204
      · 204        -> 已在线，收工
      · 被劫持跳转 -> 从跳转后的 URL 取 wlanuserip / wlanacname / wlanacip / mac
-② 提交 GET http://192.168.200.2:801/eportal/?c=Portal&a=login
-     参数：login_method=1
-           user_account  = ,0,<账号><运营商后缀>     ← PC 终端要带 ,0, 前缀
-           user_password = <密码>
-           wlan_user_ip / wlan_user_mac（去冒号小写）/ wlan_ac_ip / wlan_ac_name
-           jsVersion=3.3.3
-③ 等生效：轮询 generate_204，最长 60 秒
-④ 断言：返回 204 才算成功（不看页面文字 —— Dr.COM 返回的是 GBK 模板页，不可靠）
+② 提交（新版门户 4.x，当前生效的方式）
+     POST http://192.168.200.2:801/eportal/?c=ACSetting&a=Login&url=drappall
+     body: DDDDD=<账号>  upass=<密码>  R1=0 R3=0 para=00 0MKKey=123456
+③ 等生效：每 20 秒重新提交一次，最长 60 秒（ACL 下发慢的时候很关键）
+④ 断言：generate_204 真的返回 204，且 WiFi 仍在校园网，才算成功
 ```
 
-参数来源：门户自己的 `a41.js`（`page.eportal`、`jsVersion`）、
-`eportal/extern/11/config.js`（`ipPageAry` 第 7 段 `1` = PORTAL 协议）、
-`a42.js`（`login.login_portal()`、`ee()`）。
+**为什么不用老接口**：2026-12 学校把门户从 Dr.COM 3.3.3 升到了 **4.3**，
+原来的 `?c=Portal&a=login` 直接返回 HTTP 500；新版 `/eportal/portal/login`
+要求参数加密（`page_data_encrypt=1`），明文会被回"解密请求参数方法出现异常"。
+而 `ACSetting` 这条是页面自己声明的旁路协议：
 
-> 网上很多教程写的 `:801/eportal/portal/login` 在重邮是 404，
-> 正确路径是 `:801/eportal/?c=Portal&a=login`。
+```
+authexenable=1;
+authloginpath='/eportal/?c=ACSetting&a=Login';
+authuserfield='DDDDD';   authpassfield='upass';
+authsuccess='Dr.COMWebLoginID_3.htm';
+```
+
+不需要加密，所以最稳。程序里保留旧协议做兜底：
+
+| 顺序 | 策略 | 说明 |
+| --- | --- | --- |
+| 1 | `acsetting-suffix` | ACSetting，账号带 `@telecom` 等后缀 |
+| 2 | `acsetting` | ACSetting，账号不带后缀（新版页面 suffix 已空） |
+| 3 | `eportal-api` | 旧版 3.x 的 JSONP 接口 |
+| 4 | `drcom-portal` / `drcom-bare` | a79.htm 表单 |
+
+新版实测的几个变化：eportal 端口 `801 → 803`、IP 参数改 base64、MAC 要大写、
+jsVersion 变 `4.X`。
+
+### 结果怎么判定（别被页面文字骗了）
+
+- **成功 = 204 探测真的通**，不看 AC 回的 "Login succeed"（那只是受理请求）；
+- **成功的判定还要看 SSID**：中途切到手机热点时 204 也会通，但那不是校园网认证成功；
+- AC 的 `Msg/msga` 会打进日志，比如 `Msg=01，终端IP已在线！`、
+  `Msg=07，密码错误`，比笼统的"失败"有用得多。
+
+### 常见坑
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 提交后要等 30~90 秒才通 | ACL 下发慢（手动注销后尤其明显） | 程序每 20 秒会重新提交一次 |
+| `终端IP已在线！` 但仍上不了网 | AC 里残留了幽灵会话 | 程序会先注销再重登；仍不行就等 10~30 分钟或找网络中心清会话 |
+| 网页能登、程序登不上 | 门户升级换了接口 | 见上面的协议说明 |
+| 日志里 `WinError 10065/10051` | 链路本身断了（WiFi 掉线或没连上） | 检查 WiFi，别急着怀疑账号 |
 
 ### WiFi 自动连接
 
