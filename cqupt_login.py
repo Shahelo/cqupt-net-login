@@ -1133,11 +1133,16 @@ def save_debug(name: str, resp: Resp) -> None:
 
 def wait_for_online(sess: Session, timeout: float, budget: float,
                     label: str = "等待认证生效",
-                    campus_targets=None, expect_ssid: str = "") -> bool:
+                    campus_targets=None, expect_ssid: str = "",
+                    retry=None, retry_every: float = 20.0) -> bool:
     """提交被受理之后，轮询等网络真正通。
 
     为什么要等这么久：认证是「门户 -> RADIUS -> 接入设备下发 ACL」的异步链路。
     实测重邮这次从 POST 成功到真正能上网花了 **34 秒**，4 秒就判失败必然误报。
+
+    为什么还要「边等边重新提交」（retry）：实测在手动注销再登录的情况下，
+    第一次提交后 ACL 可能 30~90 秒才打开；而再提交一次往往立刻就通了。
+    所以每隔 retry_every 秒重新发一次登录请求，而不是干等。
 
     campus_targets 用来防假阳性：如果用户中途切到别的 WiFi（比如手机热点），
     204 探测也会通，但那是别人的网，不算我们认证成功。
@@ -1161,6 +1166,7 @@ def wait_for_online(sess: Session, timeout: float, budget: float,
         return False
 
     deadline = time.time() + max(5.0, budget)
+    next_retry = time.time() + retry_every
     waited = 0
     while time.time() < deadline:
         if probe_network(sess, timeout=timeout).online:
@@ -1169,6 +1175,14 @@ def wait_for_online(sess: Session, timeout: float, budget: float,
             return still_campus()
         if not still_campus():
             return False
+        # 到点就重新提交一次登录：比干等有效得多
+        if retry is not None and time.time() >= next_retry:
+            next_retry = time.time() + retry_every
+            try:
+                retry()
+                log(f"   {label}… 已等 {waited} 秒，已重新提交一次登录")
+            except Exception as e:
+                log(f"   重新提交失败：{type(e).__name__}")
         time.sleep(3)
         waited += 3
         if waited % 15 == 0:
@@ -1280,7 +1294,7 @@ def do_login(cfg: dict, verbose: bool = False, force_strategy: str = "",
             if state == "ok":
                 log("   门户已受理，等接入设备放开网络 …")
                 if wait_for_online(sess, probe_timeout, budget, campus_targets=targets,
-                       expect_ssid=start_ssid):
+                               expect_ssid=start_ssid, retry=run):
                     cfg["last_ok"] = name
                     try:
                         save_config(cfg)
@@ -1311,7 +1325,7 @@ def do_login(cfg: dict, verbose: bool = False, force_strategy: str = "",
             log(f"   返回「认证成功页」{('：' + hint) if hint else ''}")
             log("   等接入设备放开网络 …")
             if wait_for_online(sess, probe_timeout, budget, campus_targets=targets,
-                       expect_ssid=start_ssid):
+                               expect_ssid=start_ssid, retry=run):
                 cfg["last_ok"] = name
                 try:
                     save_config(cfg)
