@@ -912,9 +912,8 @@ def api_login_params(cfg: dict, portal_url: str) -> dict:
 
 
 def _api_login(portal_url: str):
-    cfg_ref = _CTX["cfg"]
-
     def run() -> Resp:
+        cfg_ref = _CTX["cfg"]
         params = api_login_params(cfg_ref, portal_url)
         _CTX["last_params"] = params
         url = eportal_base(portal_url) + "?" + urllib.parse.urlencode(params)
@@ -925,9 +924,8 @@ def _api_login(portal_url: str):
 
 
 def _post_drcom(portal_url: str):
-    cfg_ref = _CTX["cfg"]
-
     def run() -> Resp:
+        cfg_ref = _CTX["cfg"]
         return _CTX["sess"].post(portal_url, drcom_form_fields(cfg_ref),
                                  timeout=_CTX.get("timeout", 8),
                                  referer=portal_url)
@@ -935,9 +933,8 @@ def _post_drcom(portal_url: str):
 
 
 def _post_drcom_bare(_portal_url: str):
-    cfg_ref = _CTX["cfg"]
-
     def run() -> Resp:
+        cfg_ref = _CTX["cfg"]
         return _CTX["sess"].post(DEFAULT_PORTAL_URL, drcom_form_fields(cfg_ref),
                                  timeout=_CTX.get("timeout", 8),
                                  referer=DEFAULT_PORTAL_URL)
@@ -947,12 +944,58 @@ def _post_drcom_bare(_portal_url: str):
 _CTX = {}  # 运行时上下文：cfg / sess / timeout / verbose / last_params
 
 
+def _acsetting(portal_url: str):
+    """新版 Dr.COM 4.x 的旁路登录协议（页面里 authexenable=1 那一套）。
+
+    POST http://192.168.200.2:801/eportal/?c=ACSetting&a=Login&url=drappall
+    body: DDDDD=<账号>&upass=<密码>
+
+    不需要加密参数（新架构的 /eportal/portal/login 反而要求加密，
+    明文发过去会回"解密请求参数方法出现异常"），所以这条最稳。
+
+    账号后缀：新版门户页面里运营商的 suffix 全是空串，
+    说明不再需要 @telecom 这种后缀；但保险起见先试不带后缀、
+    失败再试带后缀（旧的 RADIUS realm 可能还在用）。
+    """
+    host = DEFAULT_PORTAL_HOST
+    try:
+        host = urllib.parse.urlsplit(portal_url or "").hostname or host
+    except ValueError:
+        pass
+    url = f"http://{host}:801/eportal/?c=ACSetting&a=Login&url=drappall"
+
+    def run() -> Resp:
+        cfg_ref = _CTX["cfg"]          # 延迟到真正执行时再取，便于单独构造策略
+        pw = get_password(cfg_ref)
+        plain = (cfg_ref.get("username") or "").strip()
+        full = full_account(cfg_ref)
+        cands = [plain]
+        if full and full != plain:
+            cands.append(full)
+        last = None
+        for acct in cands:
+            resp = _CTX["sess"].post(
+                url, {"DDDDD": acct, "upass": pw},
+                timeout=_CTX.get("timeout", 8),
+                referer=portal_url or DEFAULT_PORTAL_URL)
+            last = resp
+            _CTX["last_params"] = {"DDDDD": acct, "upass": "***"}
+            if "Dr.COMWebLoginID_3" in resp.text:
+                break
+        return last
+    return run
+
+
 def build_strategies(portal_url: str):
     """按优先级返回 [(策略名, 说明, 类型, 可调用)]，类型是 api / page。"""
     target = portal_url or DEFAULT_PORTAL_URL
     api_url = eportal_base(target) + "?c=Portal&a=login"
     return [
-        ("eportal-api", f"GET {api_url}（门户协议主接口）", "api", _api_login(target)),
+        # 新版门户（4.x）走这条
+        ("acsetting", "POST /eportal/?c=ACSetting&a=Login（新版旁路协议）",
+         "page", _acsetting(target)),
+        # 旧版门户（3.x）走这条
+        ("eportal-api", f"GET {api_url}（旧版门户协议）", "api", _api_login(target)),
         ("drcom-portal", f"POST {target}（a79.htm 表单）", "page", _post_drcom(target)),
         ("drcom-bare", f"POST {DEFAULT_PORTAL_URL}（表单，不带参数）", "page",
          _post_drcom_bare(target)),
@@ -967,7 +1010,12 @@ def page_login_ok(text: str) -> bool:
     """
     if not text:
         return False
-    if "Dr.COMWebLoginID_3.htm" in text or "page.run(3)" in text:
+    if "Dr.COMWebLoginID_3" in text or "Dr.COM1.0WebLoginID_3" in text:
+        return True
+    # 新版旁路协议：IP 已经在线时也算通了
+    if "终端IP已在线" in text:
+        return True
+    if "page.run(3)" in text:
         return True
     if re.search(r"Gno\s*=\s*0?3\b", text):
         return True

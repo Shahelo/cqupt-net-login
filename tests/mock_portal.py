@@ -141,11 +141,28 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------
     def do_POST(self):
-        path, _q = self._query()
+        path, q = self._query()
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n).decode("utf-8", "replace")
         form = {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
         STATE["hits"].append(("POST", self.path, form))
+
+        # 新版 Dr.COM 4.x 的旁路协议：/eportal/?c=ACSetting&a=Login
+        if path in ("/eportal/", "/eportal") and q.get("c") == "ACSetting":
+            user = form.get("DDDDD", "")
+            pw = form.get("upass", "")
+            ok = (user in (GOOD_USER, f"{GOOD_USER}@telecom")) and pw == GOOD_PASS
+            if ok:
+                STATE["authed"] = True
+                STATE["auth_at"] = time.time()
+                body = (f'<html><head><script><!--Dr.COMWebLoginID_3.htm-->'
+                        f'Msg=00;time=0;</script></head><body>Login ok.</body></html>')
+            else:
+                body = ("<html><head><script><!--Dr.COMWebLoginID_2.htm-->"
+                        "Msg=01;time=0;msga='密码错误';</script></head>"
+                        "<body>Login fail.</body></html>")
+            self._send(200, body.encode("gbk"))
+            return
 
         if path == "/a79.htm":
             user = form.get("DDDDD", "")

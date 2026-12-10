@@ -60,16 +60,21 @@ def main():
     print(f"假门户已启动 127.0.0.1:{PORT}，配置目录：{home}\n")
 
     reset()
-    print("① 未认证：应当走门户协议接口（?c=Portal&a=login）并成功")
+    print("① 未认证：应当走新版旁路协议（?c=ACSetting&a=Login）并成功")
     rc = cqupt_login.main(["login", "-u", GOOD_USER, "--isp", "电信",
                            "-p", GOOD_PASS, "-v"])
     check("login 返回 0", rc == 0, f"rc={rc}")
     check("服务端已认证", mock_portal.now_authed())
-    api_hits = [h for h in mock_portal.STATE["hits"]
-                if h[0] == "GET" and "/eportal/" in h[1]]
-    check("走了 eportal 协议接口", bool(api_hits), str(api_hits[:1]))
-    posted = [h for h in mock_portal.STATE["hits"] if h[0] == "POST"]
-    check("没有再去裸 POST a79.htm", not posted)
+    ac_hits = [h for h in mock_portal.STATE["hits"]
+               if h[0] == "POST" and "ACSetting" in h[1]]
+    check("走了 ACSetting 旁路协议", bool(ac_hits), str(ac_hits[:1]))
+    if ac_hits:
+        form = ac_hits[0][2]
+        check("表单里带 DDDDD", "DDDDD" in form, str(form.get("DDDDD")))
+        check("表单里带 upass", form.get("upass") == GOOD_PASS)
+    bogus = [h for h in mock_portal.STATE["hits"]
+             if h[0] == "POST" and "/a79.htm" in h[1]]
+    check("没有再去裸 POST a79.htm", not bogus, str(bogus[:1]))
 
     print("\n② 已在线时应直接返回，不发任何登录请求")
     reset(authed=True)
