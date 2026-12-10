@@ -1259,11 +1259,19 @@ def do_status(cfg: dict, verbose: bool = False) -> bool:
 # 保活模式（--watch）：定时检查，掉线就自动重连
 # =========================================================================
 
+WATCH_LOCK_PORT = 47821
+
+
 def _single_instance_lock():
-    """用本地端口当锁，避免开两个守护进程互相打架。返回 socket 或 None。"""
+    """用本地端口当锁，避免开两个守护进程互相打架。返回 socket 或 None。
+
+    端口可以用环境变量 CQUPT_WATCH_PORT 覆盖 —— 测试时换个端口，
+    就不会被用户正在跑的实例挡住。
+    """
+    port = int(os.environ.get("CQUPT_WATCH_PORT") or WATCH_LOCK_PORT)
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        s.bind(("127.0.0.1", 47821))
+        s.bind(("127.0.0.1", port))
         return s
     except OSError:
         s.close()

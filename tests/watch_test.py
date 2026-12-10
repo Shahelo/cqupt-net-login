@@ -44,6 +44,8 @@ def main():
             os.remove(os.path.join(home, f))
     os.environ["CQUPT_NET_HOME"] = home
     os.environ["CQUPT_NET_PROBES"] = f"http://127.0.0.1:{PORT}/generate_204"
+    # 用独立的锁端口，避免被用户正在运行的保活实例挡住
+    os.environ["CQUPT_WATCH_PORT"] = "47822"
 
     srv = mock_portal.ThreadingHTTPServer(("127.0.0.1", PORT), mock_portal.Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
