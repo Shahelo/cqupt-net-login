@@ -957,6 +957,33 @@ def _acsetting(portal_url: str):
     说明不再需要 @telecom 这种后缀；但保险起见先试不带后缀、
     失败再试带后缀（旧的 RADIUS realm 可能还在用）。
     """
+def acsetting_note(text: str) -> str:
+    """把 AC 返回页里的 Msg / msga 抠出来，方便看清它到底说了什么。"""
+    if not text:
+        return ""
+    m = re.search(r"Msg\s*=\s*([^;\s]*)", text)
+    m2 = re.search(r"msga\s*=\s*'([^']*)'", text)
+    parts = []
+    if m:
+        parts.append(f"Msg={m.group(1)}")
+    if m2:
+        # resp.text 已经按 gbk 解过码了，这里直接用，别再转一次
+        parts.append(m2.group(1).strip())
+    return "，".join(p for p in parts if p)
+
+
+def _acsetting(portal_url: str, use_suffix: bool = False):
+    """新版 Dr.COM 4.x 的旁路登录协议（页面里 authexenable=1 那一套）。
+
+    POST http://192.168.200.2:801/eportal/?c=ACSetting&a=Login&url=drappall
+    body: DDDDD=<账号>&upass=<密码>（外加经典 Dr.COM 的 R1/R3/para/0MKKey）
+
+    为什么拆成"带后缀/不带后缀"两个策略：
+    新版门户页面里运营商的 suffix 全是空串，看着不需要 @telecom；
+    但实测不带后缀时 AC 回的是 "Login succeed" 却始终没放行网络，
+    说明 RADIUS 那边的 realm 可能仍然要后缀。所以两种都试，
+    以"真的能上网"为准，而不是以 AC 那句 Login succeed 为准。
+    """
     host = DEFAULT_PORTAL_HOST
     try:
         host = urllib.parse.urlsplit(portal_url or "").hostname or host
@@ -967,22 +994,27 @@ def _acsetting(portal_url: str):
     def run() -> Resp:
         cfg_ref = _CTX["cfg"]          # 延迟到真正执行时再取，便于单独构造策略
         pw = get_password(cfg_ref)
-        plain = (cfg_ref.get("username") or "").strip()
-        full = full_account(cfg_ref)
-        cands = [plain]
-        if full and full != plain:
-            cands.append(full)
-        last = None
-        for acct in cands:
-            resp = _CTX["sess"].post(
-                url, {"DDDDD": acct, "upass": pw},
-                timeout=_CTX.get("timeout", 8),
-                referer=portal_url or DEFAULT_PORTAL_URL)
-            last = resp
-            _CTX["last_params"] = {"DDDDD": acct, "upass": "***"}
-            if "Dr.COMWebLoginID_3" in resp.text:
-                break
-        return last
+        if use_suffix:
+            acct = full_account(cfg_ref)
+        else:
+            acct = (cfg_ref.get("username") or "").strip()
+        fields = {
+            "DDDDD": acct,
+            "upass": pw,
+            "R1": "0",
+            "R2": "",
+            "R3": "0",
+            "para": "00",
+            "0MKKey": "123456",
+        }
+        resp = _CTX["sess"].post(
+            url, fields, timeout=_CTX.get("timeout", 8),
+            referer=portal_url or DEFAULT_PORTAL_URL)
+        _CTX["last_params"] = dict(fields, upass="***")
+        note = acsetting_note(resp.text)
+        if note:
+            log(f"   AC 回复：{note}")
+        return resp
     return run
 
 
@@ -991,10 +1023,15 @@ def build_strategies(portal_url: str):
     target = portal_url or DEFAULT_PORTAL_URL
     api_url = eportal_base(target) + "?c=Portal&a=login"
     return [
-        # 新版门户（4.x）走这条
-        ("acsetting", "POST /eportal/?c=ACSetting&a=Login（新版旁路协议）",
-         "page", _acsetting(target)),
-        # 旧版门户（3.x）走这条
+        # 新版门户（4.x）：先试带运营商后缀（RADIUS 的 realm 可能还需要），
+        # 再试不带后缀（页面里 suffix 已空）。
+        ("acsetting-suffix",
+         "POST /eportal/?c=ACSetting&a=Login（账号带运营商后缀）",
+         "page", _acsetting(target, use_suffix=True)),
+        ("acsetting",
+         "POST /eportal/?c=ACSetting&a=Login（账号不带后缀）",
+         "page", _acsetting(target, use_suffix=False)),
+        # 旧版门户（3.x）走这两条做兜底
         ("eportal-api", f"GET {api_url}（旧版门户协议）", "api", _api_login(target)),
         ("drcom-portal", f"POST {target}（a79.htm 表单）", "page", _post_drcom(target)),
         ("drcom-bare", f"POST {DEFAULT_PORTAL_URL}（表单，不带参数）", "page",
