@@ -621,6 +621,7 @@ def ensure_campus_wifi(cfg: dict, verbose: bool = True) -> str:
       · WiFi 关着/没网卡       -> 只提示，不去动硬件（开它要管理员权限）
     """
     targets = [s for s in (cfg.get("wifi_targets") or WIFI_TARGETS_DEFAULT) if s]
+
     budget = float(cfg.get("wifi_wait") or 15)
 
     st = wifi_state()
@@ -972,6 +973,23 @@ def acsetting_note(text: str) -> str:
     return "，".join(p for p in parts if p)
 
 
+def acsetting_logout(host: str, timeout: float = 8.0) -> str:
+    """注销当前 IP 上的会话（ACSetting 旁路协议）。
+
+    为什么需要：实测 AC 会留下"幽灵会话"——它认为这个 IP 已在线，
+    于是后续登录一律回「终端IP已在线」然后什么都不做，而 ACL 并没有真正放开。
+    这种情况必须先注销，再重新登录。
+    """
+    url = (f"http://{host}:801/eportal/"
+           f"?c=ACSetting&a=Logout&ver=1.0&url=drappall")
+    try:
+        resp = _CTX["sess"].post(url, {"submit": "注销"}, timeout=timeout,
+                                 referer=DEFAULT_PORTAL_URL)
+    except Exception as e:
+        return f"注销请求失败：{type(e).__name__}"
+    return acsetting_note(resp.text) or "（无明确回复）"
+
+
 def _acsetting(portal_url: str, use_suffix: bool = False):
     """新版 Dr.COM 4.x 的旁路登录协议（页面里 authexenable=1 那一套）。
 
@@ -991,13 +1009,7 @@ def _acsetting(portal_url: str, use_suffix: bool = False):
         pass
     url = f"http://{host}:801/eportal/?c=ACSetting&a=Login&url=drappall"
 
-    def run() -> Resp:
-        cfg_ref = _CTX["cfg"]          # 延迟到真正执行时再取，便于单独构造策略
-        pw = get_password(cfg_ref)
-        if use_suffix:
-            acct = full_account(cfg_ref)
-        else:
-            acct = (cfg_ref.get("username") or "").strip()
+    def do_login(acct: str, pw: str) -> Resp:
         fields = {
             "DDDDD": acct,
             "upass": pw,
@@ -1014,6 +1026,21 @@ def _acsetting(portal_url: str, use_suffix: bool = False):
         note = acsetting_note(resp.text)
         if note:
             log(f"   AC 回复：{note}")
+        return resp
+
+    def run() -> Resp:
+        cfg_ref = _CTX["cfg"]          # 延迟到真正执行时再取，便于单独构造策略
+        pw = get_password(cfg_ref)
+        acct = full_account(cfg_ref) if use_suffix else \
+            (cfg_ref.get("username") or "").strip()
+
+        resp = do_login(acct, pw)
+        # 「已在线」通常是幽灵会话：注销掉再登一次
+        if "已在线" in acsetting_note(resp.text):
+            log("   AC 认为这个 IP 已在线，先注销旧会话再重登")
+            log(f"   注销回复：{acsetting_logout(host)}")
+            time.sleep(0.5)
+            resp = do_login(acct, pw)
         return resp
     return run
 
@@ -1105,24 +1132,46 @@ def save_debug(name: str, resp: Resp) -> None:
 
 
 def wait_for_online(sess: Session, timeout: float, budget: float,
-                    label: str = "等待认证生效") -> bool:
+                    label: str = "等待认证生效",
+                    campus_targets=None, expect_ssid: str = "") -> bool:
     """提交被受理之后，轮询等网络真正通。
 
     为什么要等这么久：认证是「门户 -> RADIUS -> 接入设备下发 ACL」的异步链路。
     实测重邮这次从 POST 成功到真正能上网花了 **34 秒**，4 秒就判失败必然误报。
+
+    campus_targets 用来防假阳性：如果用户中途切到别的 WiFi（比如手机热点），
+    204 探测也会通，但那是别人的网，不算我们认证成功。
     """
+    targets = [s for s in (campus_targets or []) if s]
+    # 只有「一开始确实连在校园网」时才做这个检查：
+    # 否则（比如有线、或本来就在别处）不该因为 SSID 对不上就判失败。
+    started_on_campus = bool(expect_ssid) and expect_ssid in targets
+
+    def still_campus() -> bool:
+        if not started_on_campus:
+            return True
+        st = wifi_state()
+        if not st["connected"]:
+            return False                # 连 WiFi 都掉了，肯定没成
+        if st["ssid"] in targets:
+            return True
+        log(f"   注意：网络已切到「{st['ssid']}」，不算校园网认证成功")
+        return False
+
     deadline = time.time() + max(5.0, budget)
     waited = 0
     while time.time() < deadline:
         if probe_network(sess, timeout=timeout).online:
             if waited:
                 log(f"   {label}：{waited} 秒后网络已通")
-            return True
+            return still_campus()
+        if not still_campus():
+            return False
         time.sleep(3)
         waited += 3
         if waited % 15 == 0:
             log(f"   {label}… 已等 {waited} 秒（接入设备下发 ACL 通常要几十秒）")
-    return probe_network(sess, timeout=timeout).online
+    return probe_network(sess, timeout=timeout).online and still_campus()
 
 
 class LoginResult:
@@ -1151,6 +1200,7 @@ def do_login(cfg: dict, verbose: bool = False, force_strategy: str = "",
 
     probe_timeout = float(cfg.get("check_timeout") or 4)
     budget = float(cfg.get("settle_timeout") or DEFAULT_SETTLE_TIMEOUT)
+    targets = [s for s in (cfg.get("wifi_targets") or WIFI_TARGETS_DEFAULT) if s]
 
     # 第 0 步：没连 WiFi 就先连上校园网（学校那几个 SSID 的 profile 是「手动连接」，
     # Windows 自己不会去连，必须由程序发起）
@@ -1159,6 +1209,15 @@ def do_login(cfg: dict, verbose: bool = False, force_strategy: str = "",
         log(f"⓪ WiFi：{note}", quiet=not verbose)
         if "已自动连接" in note:
             time.sleep(1.0)      # 刚连上时 DHCP 可能还没就绪，给一点缓冲
+
+    # 记下开始时的 SSID：只有本来就在校园网、后来被切走，才算"假在线"
+    start_ssid = ""
+    try:
+        st0 = wifi_state()
+        if st0.get("connected"):
+            start_ssid = st0.get("ssid") or ""
+    except Exception:
+        pass
 
     log("① 检查当前网络状态 …", quiet=not verbose)
     p = probe_network(sess, timeout=probe_timeout, verbose=verbose)
@@ -1218,7 +1277,8 @@ def do_login(cfg: dict, verbose: bool = False, force_strategy: str = "",
                 return LoginResult(False, full, name, text)
             if state == "ok":
                 log("   门户已受理，等接入设备放开网络 …")
-                if wait_for_online(sess, probe_timeout, budget):
+                if wait_for_online(sess, probe_timeout, budget, campus_targets=targets,
+                       expect_ssid=start_ssid):
                     cfg["last_ok"] = name
                     try:
                         save_config(cfg)
@@ -1248,7 +1308,8 @@ def do_login(cfg: dict, verbose: bool = False, force_strategy: str = "",
         if page_login_ok(resp.text):
             log(f"   返回「认证成功页」{('：' + hint) if hint else ''}")
             log("   等接入设备放开网络 …")
-            if wait_for_online(sess, probe_timeout, budget):
+            if wait_for_online(sess, probe_timeout, budget, campus_targets=targets,
+                       expect_ssid=start_ssid):
                 cfg["last_ok"] = name
                 try:
                     save_config(cfg)
