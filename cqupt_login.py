@@ -1152,7 +1152,9 @@ def wait_for_online(sess: Session, timeout: float, budget: float,
             return True
         st = wifi_state()
         if not st["connected"]:
-            return False                # 连 WiFi 都掉了，肯定没成
+            # 链路掉线不能立刻判死：AC 有时会先把客户端踢一下再放行，
+            # Windows 会自己重连，继续等就好
+            return True
         if st["ssid"] in targets:
             return True
         log(f"   注意：网络已切到「{st['ssid']}」，不算校园网认证成功")
