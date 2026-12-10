@@ -365,6 +365,9 @@ def test_debug_redaction():
     check("URL 里的口令被打码",
           "PLAINTEXT-PW" not in out and "OTHER-PW" not in out, out)
     check("非敏感参数保留", "wlan_user_ip=1.2.3.4" in out, out)
+    acct_url = "a=login&user_account=%2C0%2C2024000001%40telecom&DDDDD=2024000001"
+    check("账号也被打码",
+          "2024000001" not in cqupt_login.redact(acct_url), cqupt_login.redact(acct_url))
     check("空串安全", cqupt_login.redact("") == "")
 
     # 真实落盘路径也检查一遍

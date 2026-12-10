@@ -1102,7 +1102,8 @@ def describe_body(text: str) -> str:
 
 
 _SECRET_PARAM_RE = re.compile(
-    r"\b(user_password|upass|password|passwd|pwd|captcha)=([^&\s\"'<>]*)", re.I)
+    r"\b(user_password|upass|password|passwd|pwd|captcha|"
+    r"user_account|DDDDD|wlan_account)=([^&\s\"'<>]*)", re.I)
 
 
 def redact(text: str) -> str:
